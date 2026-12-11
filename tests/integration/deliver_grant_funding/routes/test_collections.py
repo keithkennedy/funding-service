@@ -4166,6 +4166,119 @@ class TestMoveQuestion:
         assert form.cached_questions[1].text == "Question 2"
 
 
+class TestDuplicateQuestionOrGroup:
+    @pytest.mark.parametrize("inside_group", [False, True])
+    def test_duplicates_a_question_next_to_the_original(
+        self, authenticated_grant_admin_client, factories, db_session, inside_group
+    ):
+        client = authenticated_grant_admin_client
+        collection = factories.collection.create(grant=client.grant)
+        section = factories.form.create(collection=collection)
+        group = factories.group.create(form=section) if inside_group else None
+        question = factories.question.create(
+            form=section, parent=group, text="Project location", hint="Give the full address"
+        )
+        existing_copy = factories.question.create(form=section, parent=group, text="Project location (COPY)")
+        container = group or section
+        list_url = (
+            url_for("deliver_grant_funding.list_group_questions", grant_id=client.grant.id, group_id=group.id)
+            if group
+            else url_for("deliver_grant_funding.list_section_questions", grant_id=client.grant.id, form_id=section.id)
+        )
+        duplicate_url = url_for(
+            "deliver_grant_funding.duplicate_question_or_group", grant_id=client.grant.id, component_id=question.id
+        )
+
+        soup = BeautifulSoup(client.get(list_url).data, "html.parser")
+        assert soup.find("a", href=duplicate_url)
+        response = client.get(duplicate_url)
+        assert get_h1_text(BeautifulSoup(response.data, "html.parser")) == "Duplicate question"
+        assert container.components == [question, existing_copy]
+
+        response = client.post(duplicate_url)
+        assert response.status_code == 302
+        assert response.location == list_url
+        db_session.expire_all()
+        original, duplicate, other = container.components
+        assert (original, other) == (question, existing_copy)
+        assert duplicate.text == "Project location (copy 2)"
+        assert duplicate.name == f"{question.name} (copy 2)"
+        assert duplicate.hint == question.hint
+
+    def test_duplicates_nested_questions_and_remaps_references(
+        self, authenticated_grant_admin_client, factories, db_session
+    ):
+        client = authenticated_grant_admin_client
+        collection = factories.collection.create(grant=client.grant)
+        section = factories.form.create(collection=collection)
+        external = factories.question.create(form=section)
+        group = factories.group.create(form=section, name="Project details")
+        nested_group = factories.group.create(form=section, parent=group)
+        choice = factories.question.create(parent=nested_group, data_type=QuestionDataType.RADIOS)
+        choice_ref = ExpressionReference.from_question(choice)
+        dependent = factories.question.create(
+            parent=nested_group,
+            text=f"{ExpressionReference.from_question(external).wrapped}: give more details",
+            expressions=[
+                Expression.from_evaluatable_expression(
+                    AnyOf(
+                        subject_reference=choice_ref,
+                        items=[{"key": choice.data_source.items[0].key, "label": choice.data_source.items[0].label}],
+                    ),
+                    ExpressionType.CONDITION,
+                    factories.user.create(),
+                )
+            ],
+        )
+        section_url = url_for(
+            "deliver_grant_funding.list_section_questions", grant_id=client.grant.id, form_id=section.id
+        )
+        duplicate_url = url_for(
+            "deliver_grant_funding.duplicate_question_or_group", grant_id=client.grant.id, component_id=group.id
+        )
+        soup = BeautifulSoup(client.get(section_url).data, "html.parser")
+        assert soup.find("a", href=duplicate_url)
+
+        response = client.post(duplicate_url)
+        assert response.status_code == 302
+        assert response.location == section_url
+        db_session.expire_all()
+        copied_group = section.components[2]
+        assert isinstance(copied_group, Group)
+        assert copied_group.name == "Project details (copy)"
+        [copied_nested_group] = copied_group.components
+        copied_choice, copied_dependent = copied_nested_group.components
+        assert copied_dependent.id != dependent.id
+        assert copied_choice.data_source.id != choice.data_source.id
+        assert [item.label for item in copied_choice.data_source.items] == [
+            item.label for item in choice.data_source.items
+        ]
+        condition = copied_dependent.conditions[0]
+        assert condition.id != dependent.conditions[0].id
+        assert condition.context["subject_reference"] == ExpressionReference.from_question(copied_choice).unwrapped
+        assert {ref.depends_on_component_id for ref in copied_dependent.owned_component_references} == {
+            copied_choice.id,
+            external.id,
+        }
+        assert condition.component_references[0].depends_on_data_source_item_id == copied_choice.data_source.items[0].id
+
+    def test_grant_member_cannot_duplicate(self, authenticated_grant_member_client, factories, db_session):
+        client = authenticated_grant_member_client
+        collection = factories.collection.create(grant=client.grant)
+        question = factories.question.create(form=factories.form.create(collection=collection))
+
+        response = client.post(
+            url_for(
+                "deliver_grant_funding.duplicate_question_or_group",
+                grant_id=client.grant.id,
+                component_id=question.id,
+            )
+        )
+
+        assert response.status_code == 403
+        assert question.form.components == [question]
+
+
 class TestChooseQuestionType:
     def test_404(self, authenticated_grant_admin_client):
         response = authenticated_grant_admin_client.get(

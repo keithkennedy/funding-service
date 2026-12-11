@@ -1,5 +1,6 @@
 import copy
 import os
+import secrets
 import urllib.parse
 from enum import Enum
 from typing import Any, Self
@@ -130,7 +131,7 @@ class _SharedConfig(_BaseConfig):
     PROXY_FIX_PROTO: int = 1  # CloudFront for AWS environments; Caddy for PullPreview
     PROXY_FIX_HOST: int = 1  # We inject X-Forwarded-For using Cloudfront custom headings
     PROXY_FIX_FOR: int = 2  # CloudFront then the ALB each append to X-Forwarded-For; the client is 2nd from the right
-    SERVER_NAME: str
+    SERVER_NAME: str | None = None
     SEND_FILE_MAX_AGE_DEFAULT: int = 31536000
 
     AWS_S3_BUCKET_NAME: str
@@ -162,7 +163,7 @@ class _SharedConfig(_BaseConfig):
     TALISMAN_FORCE_HTTPS_PERMANENT: bool = False
 
     TALISMAN_FORCE_FILE_SAVE: bool = False
-    TALISMAN_FRAME_OPTIONS: str = "DENY"
+    TALISMAN_FRAME_OPTIONS: str | None = "DENY"
     TALISMAN_FRAME_OPTIONS_ALLOW_FROM: str | None = None
     TALISMAN_STRICT_TRANSPORT_SECURITY: bool = True
     TALISMAN_STRICT_TRANSPORT_SECURITY_PRELOAD: bool = True
@@ -420,6 +421,44 @@ class _SharedConfig(_BaseConfig):
     # GOV.UK Bank Holidays JSON API
     GOVUK_BANK_HOLIDAYS_API: str = "https://www.gov.uk/bank-holidays.json"
 
+    # Delta form-builder sidecar PoC
+    DELTA_SIDECAR_MODE: bool = False
+    DELTA_SIDECAR_ALLOWED_ORIGIN: str = "http://localhost:8080"
+    DELTA_SIDECAR_SHARED_SECRET: str = ""
+
+    @model_validator(mode="after")
+    def configure_delta_sidecar_mode(self) -> Self:
+        if not self.DELTA_SIDECAR_MODE:
+            return self
+        if self.FLASK_ENV == Environment.PROD:
+            raise ValueError("DELTA_SIDECAR_MODE cannot be enabled in production.")
+        if self.FLASK_ENV not in (Environment.LOCAL, Environment.UNIT_TEST) and not self.DELTA_SIDECAR_SHARED_SECRET:
+            raise ValueError(
+                "DELTA_SIDECAR_SHARED_SECRET must be set when DELTA_SIDECAR_MODE is enabled outside local development."
+            )
+
+        self.SERVER_NAME = None
+        self.TALISMAN_FRAME_OPTIONS = None
+        csp = copy.deepcopy(self.TALISMAN_CONTENT_SECURITY_POLICY)
+        csp["frame-ancestors"] = ["'self'", self.DELTA_SIDECAR_ALLOWED_ORIGIN]
+        self.TALISMAN_CONTENT_SECURITY_POLICY = csp
+        self.DEBUG_TB_ENABLED = False
+        self.ASSETS_VITE_LIVE_ENABLED = False
+        self.CACHE_URL = None
+        # Disable unused bearer-token APIs in sidecar mode so static placeholder env vars can never authenticate.
+        self.JIRA_DATA_CONNECTOR_API_TOKEN = secrets.token_hex(32)
+        self.GOVUK_NOTIFY_CALLBACK_TOKEN = secrets.token_hex(32)
+        if self.GOVUK_NOTIFY_DISABLE and len(self.GOVUK_NOTIFY_API_KEY) < 73:
+            self.GOVUK_NOTIFY_API_KEY = (
+                "invalid-00000000-0000-0000-0000-000000000000-00000000-0000-0000-0000-000000000000"
+            )
+
+        if self.FLASK_ENV in (Environment.LOCAL, Environment.UNIT_TEST):
+            self.TALISMAN_FORCE_HTTPS = False
+            self.TALISMAN_SESSION_COOKIE_SECURE = False
+            self.TALISMAN_STRICT_TRANSPORT_SECURITY = False
+        return self
+
     @property
     def IS_PRODUCTION(self) -> bool:
         return self.FLASK_ENV == Environment.PROD
@@ -436,7 +475,7 @@ class LocalConfig(_SharedConfig):
     PROXY_FIX_PROTO: int = 0  # Unused: local dev serves via `flask run`, which never goes through wsgi.py/ProxyFix
     PROXY_FIX_HOST: int = 0
     PROXY_FIX_FOR: int = 0
-    SERVER_NAME: str = "funding.communities.gov.localhost:8080"
+    SERVER_NAME: str | None = "funding.communities.gov.localhost:8080"
 
     # The LocalConfig needs default values for these AZURE_AD variables so that the Check DB Migrations job
     # can run correctly in CI but these should be overwritten in your local .env file with real values

@@ -11,6 +11,7 @@
 {% set type_constants = db_form.collection.type.constants %}
 {% set active_item_identifier = type_constants.active_nav %}
 {% set grant_admin = authorisation_helper.is_deliver_grant_admin(grant.id, current_user) %}
+{% set can_duplicate = authorisation_helper.can_edit_collection(current_user, db_form.collection_id) %}
 
 {% block beforeContent %}
   {% set parent_item = None %}
@@ -182,7 +183,7 @@
         {% if not group.components %}
           <p class="govuk-body">This question group has no questions.</p>
         {% else %}
-          {{ question_table(group, interpolate, role_can_edit=grant_admin, enum=enum) }}
+          {{ question_table(group, interpolate, role_can_edit=grant_admin, can_duplicate=can_duplicate, enum=enum) }}
         {% endif %}
 
         {% if grant_admin %}

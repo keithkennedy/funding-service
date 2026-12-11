@@ -112,6 +112,39 @@ def create_collection(*, name: str, user: User, grant: Grant, type_: CollectionT
     return collection
 
 
+def _remap_copy_ids(value: Any, id_map: dict[UUID, UUID]) -> Any:
+    match value:
+        case UUID():
+            return id_map.get(value, value)
+        case str():
+            for old_id, new_id in id_map.items():
+                # References use both dashed UUIDs and the hex form used by safe_qid/safe_did.
+                if old_id.hex in value or str(old_id) in value:
+                    value = value.replace(str(old_id), str(new_id)).replace(old_id.hex, new_id.hex)
+            return value
+        case dict():
+            return {key: _remap_copy_ids(item, id_map) for key, item in value.items()}
+        case list():
+            return [_remap_copy_ids(item, id_map) for item in value]
+        case _:
+            return value
+
+
+def _build_copied_component(data: dict[str, Any]) -> Component:
+    if "presentation_options" in data:
+        data["presentation_options"] = QuestionPresentationOptions(**data["presentation_options"])
+    if "data_options" in data:
+        data["data_options"] = QuestionDataOptions(**data["data_options"])
+
+    match data["type"]:
+        case ComponentType.QUESTION:
+            return Question(**data)
+        case ComponentType.GROUP:
+            return Group(**data)
+        case _:
+            raise ValueError(f"Cannot copy component of unknown type {data['type']}")
+
+
 @flush_and_rollback_on_exceptions(coerce_exceptions=[(IntegrityError, DuplicateValueError)])
 def copy_collection(collection: Collection, *, name: str, user: User, grant: Grant) -> Collection:  # noqa: C901
     """Create a new collection in the given grant as a deep copy of an existing one (from any grant).
@@ -184,28 +217,7 @@ def copy_collection(collection: Collection, *, name: str, user: User, grant: Gra
     # Re-point everything that hangs off the source grant (collection, uploaded data sources) at the target grant.
     id_map[collection.grant_id] = grant.id
 
-    def _remap_string(value: str) -> str:
-        for old_id, new_id in id_map.items():
-            # Cover both UUID renderings: dashed (foreign keys serialised by pydantic) and hex (safe_qid/safe_did
-            # references embedded in component text and expression statements/context).
-            if old_id.hex in value or str(old_id) in value:
-                value = value.replace(str(old_id), str(new_id)).replace(old_id.hex, new_id.hex)
-        return value
-
-    def _remap(value: Any) -> Any:
-        match value:
-            case uuid.UUID():
-                return id_map.get(value, value)
-            case str():
-                return _remap_string(value)
-            case dict():
-                return {key: _remap(item) for key, item in value.items()}
-            case list():
-                return [_remap(item) for item in value]
-            case _:
-                return value
-
-    remapped: dict[str, list[dict[str, Any]]] = _remap(bundle)
+    remapped: dict[str, list[dict[str, Any]]] = _remap_copy_ids(bundle, id_map)
 
     collection_data = remapped["collections"][0]
     # Points at a component that won't exist until later, so hold it back and set it once components are flushed.
@@ -243,20 +255,7 @@ def copy_collection(collection: Collection, *, name: str, user: User, grant: Gra
     db.session.flush()
 
     for component_data in remapped["components"]:
-        if "presentation_options" in component_data:
-            component_data["presentation_options"] = QuestionPresentationOptions(
-                **component_data["presentation_options"]
-            )
-        if "data_options" in component_data:
-            component_data["data_options"] = QuestionDataOptions(**component_data["data_options"])
-
-        match component_data["type"]:
-            case ComponentType.QUESTION:
-                db.session.add(Question(**component_data))
-            case ComponentType.GROUP:
-                db.session.add(Group(**component_data))
-            case _:
-                raise ValueError(f"Cannot copy component of unknown type {component_data['type']}")
+        db.session.add(_build_copied_component(component_data))
 
     for expression_data in remapped["expressions"]:
         db.session.add(Expression(**expression_data))
@@ -269,6 +268,64 @@ def copy_collection(collection: Collection, *, name: str, user: User, grant: Gra
         new_collection.submission_name_question_id = submission_name_question_id
 
     return new_collection
+
+
+def _name_component_copy(data: dict[str, Any], texts: set[str], names: set[str], slugs: set[str]) -> None:
+    copy_number = 1
+    while True:
+        suffix = " (copy)" if copy_number == 1 else f" (copy {copy_number})"
+        copied_text = InterpolationStatement(data["text"] + suffix)
+        name = data["name"] + suffix
+        slug = slugify(copied_text)
+        if copied_text.lower() not in texts and name.lower() not in names and slug not in slugs:
+            data.update(text=copied_text, name=name, slug=slug)
+            texts.add(copied_text.lower())
+            names.add(name.lower())
+            slugs.add(slug)
+            return
+        copy_number += 1
+
+
+@flush_and_rollback_on_exceptions
+def duplicate_component(component: Component, *, user: User) -> Component:
+    """Duplicate a question or group in place, keeping references to anything outside the copy."""
+    components = [component, *(component.cached_all_components if isinstance(component, Group) else [])]
+    data_sources = {
+        child.data_source
+        for child in components
+        if child.data_source and child.data_source.type == DataSourceType.CUSTOM
+    }
+    expressions = [expression for child in components for expression in child.expressions]
+    references = [reference for child in components for reference in child.owned_component_references]
+    items = [item for data_source in data_sources for item in data_source.items]
+    ids = {entity.id: uuid.uuid4() for entity in [*components, *data_sources, *items, *expressions, *references]}
+
+    existing = component.form.cached_all_components
+    texts = {child.text.lower() for child in existing}
+    names = {child.name.lower() for child in existing}
+    slugs = {child.slug for child in existing}
+    for data_source in data_sources:
+        data = to_dict(data_source, override={"created_by_id": user.id, "updated_by_id": None})
+        db.session.add(DataSource(**_remap_copy_ids(data, ids)))
+    for item in items:
+        db.session.add(DataSourceItem(**_remap_copy_ids(to_dict(item), ids)))
+
+    siblings = component.container.components
+    db.session.execute(text("SET CONSTRAINTS uq_component_order_form DEFERRED"))
+    copies = []
+    for child in components:
+        data = _remap_copy_ids(to_dict(child), ids)
+        _name_component_copy(data, texts, names, slugs)
+        copies.append(_build_copied_component(data))
+    duplicate = copies[0]
+    siblings.insert(component.order + 1, duplicate)
+    db.session.add_all(copies)
+    db.session.add_all(
+        Expression(**_remap_copy_ids(to_dict(expression, override={"created_by_id": user.id}), ids))
+        for expression in expressions
+    )
+    db.session.add_all(ComponentReference(**_remap_copy_ids(to_dict(reference), ids)) for reference in references)
+    return duplicate
 
 
 def get_collection(

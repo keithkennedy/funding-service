@@ -1,0 +1,23 @@
+{% extends "deliver_grant_funding/grant_base.html" %}
+
+{% set component_type = "question group" if component.is_group else "question" %}
+{% set page_title = "Duplicate " ~ component_type %}
+{% set active_item_identifier = component.form.collection.type.constants.active_nav %}
+
+{% block content %}
+  <div class="govuk-grid-row">
+    <div class="govuk-grid-column-two-thirds">
+      <span class="govuk-caption-l">{{ grant.name }}</span>
+      <h1 class="govuk-heading-l">{{ page_title }}</h1>
+      <p class="govuk-body">A copy of “{{ component.name }}”{% if component.is_group %}, including the questions in it,{% endif %} will be added directly after the original.</p>
+
+      <form method="post">
+        {{ form.csrf_token }}
+        <div class="govuk-button-group">
+          {{ form.submit(params={"text": page_title}) }}
+          <a class="govuk-link govuk-link--no-visited-state" href="{{ back_url }}">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endblock content %}

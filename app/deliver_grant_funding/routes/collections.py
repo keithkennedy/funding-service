@@ -39,6 +39,7 @@ from app.common.data.interfaces.collections import (
     delete_collection,
     delete_form,
     delete_question,
+    duplicate_component,
     get_all_submissions_with_mode_for_collection,
     get_collection,
     get_component_by_id,
@@ -1581,6 +1582,41 @@ def move_component(grant_id: UUID, component_id: UUID, direction: str) -> Respon
         return redirect(
             url_for("deliver_grant_funding.list_section_questions", grant_id=grant_id, form_id=component.form_id)
         )
+
+
+@deliver_grant_funding_blueprint.route(
+    "/grant/<uuid:grant_id>/question/<uuid:component_id>/duplicate", methods=["GET", "POST"]
+)
+@has_deliver_grant_role(RoleEnum.ADMIN)
+@auto_commit_after_request
+def duplicate_question_or_group(grant_id: UUID, component_id: UUID) -> ResponseReturnValue:
+    component = get_component_by_id(component_id)
+    collection = component.form.collection
+    if collection.grant_id != grant_id:
+        return abort(404)
+    user = get_current_user()
+    if not AuthorisationHelper.can_edit_collection(user=user, collection_id=collection.id):
+        return abort(403)
+
+    back_url = (
+        url_for("deliver_grant_funding.list_group_questions", grant_id=grant_id, group_id=component.parent_id)
+        if component.parent_id
+        else url_for("deliver_grant_funding.list_section_questions", grant_id=grant_id, form_id=component.form_id)
+    )
+    form = GenericSubmitForm()
+    if request.method == "POST":
+        if not form.validate_on_submit():
+            return abort(400)
+        duplicate_component(component, user=user)
+        return redirect(back_url)
+
+    return render_template(
+        "deliver_grant_funding/collections/duplicate_question_or_group.html",
+        grant=collection.grant,
+        component=component,
+        back_url=back_url,
+        form=form,
+    )
 
 
 @deliver_grant_funding_blueprint.route(

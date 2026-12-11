@@ -2,7 +2,7 @@
 {% from "govuk_frontend_jinja/components/tag/macro.html" import govukTag %}
 
 {# interactively display questions for a given form or question group #}
-{% macro question_table(parent, interpolate, role_can_edit=false, enum=None) %}
+{% macro question_table(parent, interpolate, role_can_edit=false, can_duplicate=false, enum=None) %}
   {% set grant = parent.form.collection.grant if parent.is_group else parent.collection.grant %}
 
   {% set components = [] %}
@@ -41,8 +41,11 @@
 
     {% set actions = [] %}
     {% set parent_has_multiple_questions_to_move = (question.parent.components if nested else parent.components)|length > 1 %}
-    {% if role_can_edit and parent_has_multiple_questions_to_move %}
+    {% set can_move = role_can_edit and parent_has_multiple_questions_to_move %}
+    {% if can_move or can_duplicate %}
       {% set visually_hidden_text = interpolate(("group of questions: " ~ question.text) if question.is_group else question.text) %}
+    {% endif %}
+    {% if can_move %}
       {%
         do actions.append({
           "text": "Move up",
@@ -59,6 +62,16 @@
           "href": url_for('deliver_grant_funding.move_component', grant_id=grant.id, component_id=question.id, direction='down', source=parent.id if parent.is_group else None),
           "classes": "govuk-link--no-visited-state" ~ (" move-up-down-link-hidden" if (question == parent.components | last) or nested_last else ""),
           "attributes": {"aria-hidden": true} if loop.last or nested_last else {}
+        })
+      %}
+    {% endif %}
+    {% if can_duplicate %}
+      {%
+        do actions.append({
+          "text": "Duplicate",
+          "visuallyHiddenText": visually_hidden_text,
+          "href": url_for("deliver_grant_funding.duplicate_question_or_group", grant_id=grant.id, component_id=question.id),
+          "classes": "govuk-link--no-visited-state"
         })
       %}
     {% endif %}
