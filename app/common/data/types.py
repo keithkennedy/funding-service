@@ -530,17 +530,20 @@ class QuestionDataOptions(BaseModel):
     # numbers
     number_type: NumberTypeEnum | None = None
     max_decimal_places: int | None = None
+    calculation: str | None = None
 
     # file uploads
     file_types_supported: list[FileUploadTypes] | None = None
     maximum_file_size: MaximumFileSize | None = None
 
     @staticmethod
-    def from_question_form(form: QuestionForm) -> QuestionDataOptions:
+    def from_question_form(form: QuestionForm, *, include_calculation: bool = False) -> QuestionDataOptions:
         match form._question_type:
             case QuestionDataType.NUMBER:
                 return QuestionDataOptions(
-                    number_type=form.number_type.data, max_decimal_places=form.max_decimal_places.data
+                    number_type=form.number_type.data,
+                    max_decimal_places=form.max_decimal_places.data,
+                    calculation=(form.calculation.data or None) if include_calculation else None,
                 )
             case QuestionDataType.FILE_UPLOAD:
                 return QuestionDataOptions(

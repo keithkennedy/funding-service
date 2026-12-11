@@ -128,7 +128,7 @@ class SubmissionDataManager:
             self.data[str(question.id)] = answer.get_value_for_submission()
 
     def remove(self, question: Question, *, add_another_index: int | None = None) -> None:
-        if question.data_type not in [QuestionDataType.FILE_UPLOAD]:
+        if question.data_type != QuestionDataType.FILE_UPLOAD and not question.calculation:
             raise ValueError(
                 "Removing answers is currently only supported for questions where an explicit remove is required"
             )

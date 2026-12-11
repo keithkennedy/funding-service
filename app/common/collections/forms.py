@@ -31,6 +31,7 @@ from app.common.expressions import (
     evaluate,
     interpolate,
 )
+from app.common.expressions.calculations import calculate_answer
 from app.common.forms.fields import (
     DecimalWithCommasField,
     IntegerWithCommasField,
@@ -110,6 +111,34 @@ class DynamicQuestionForm(FlaskForm):
     group_validation_error: GroupValidationError | None = None
 
     submit: SubmitField
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if any(question.calculation for question in self._questions):
+            self._calculate_answers()
+
+    def _calculate_answers(self) -> None:
+        answers: dict[str, Any] = {
+            question.safe_qid: None for question in self._questions if question.data_type == QuestionDataType.NUMBER
+        }
+        context = self._evaluation_context.with_question_form_context(answers)
+        for question in self._questions:
+            if question.data_type != QuestionDataType.NUMBER:
+                continue
+            field = self.get_question_field(question)
+            if question.calculation:
+                # The submitted value is never authoritative for a calculated field.
+                field.data = calculate_answer(question.calculation, context, question.max_decimal_places)
+                field.raw_data = None
+            answers[question.safe_qid] = field.data if field.raw_data != [] else None
+
+    @property
+    def calculated_answers(self) -> dict[str, str | None]:
+        return {
+            question.safe_qid: None if (answer := self.get_answer_to_question(question)) is None else str(answer)
+            for question in self._questions
+            if question.calculation
+        }
 
     def _extract_submission_answers(self) -> dict[str, Any]:
         """
@@ -414,6 +443,14 @@ def build_question_form(  # noqa: C901
                     ),
                     filters=[lambda x: x.strip() if x else x],
                 )
+            case QuestionDataType.NUMBER if question.calculation:
+                field = CalculatedNumberField(
+                    label=interpolate(text=question.text, context=interpolation_context),
+                    description=interpolate(text=question.hint, context=interpolation_context),
+                    places=None,
+                    validators=[_require_calculated_answer],
+                    widget=GovTextInput(),
+                )
             case QuestionDataType.NUMBER:
                 if question.data_options.number_type == NumberTypeEnum.DECIMAL:
                     field = DecimalWithCommasField(
@@ -555,6 +592,16 @@ def build_question_form(  # noqa: C901
         _DynamicQuestionForm.attach_field(question, field)
 
     return _DynamicQuestionForm
+
+
+def _require_calculated_answer(form: Form, field: Field) -> None:
+    if field.data is None:
+        raise ValidationError("This answer could not be calculated. Check the answers used in the calculation.")
+
+
+class CalculatedNumberField(DecimalField):
+    def process_formdata(self, valuelist: list[str]) -> None:
+        pass
 
 
 class CheckYourAnswersForm(FlaskForm):

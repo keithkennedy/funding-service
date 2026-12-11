@@ -16,6 +16,8 @@ from app.common.data.types import (
     ExpressionType,
     GrantRecipientStatusEnum,
     ManagedExpressionsEnum,
+    NumberTypeEnum,
+    QuestionDataOptions,
     QuestionDataType,
     QuestionPresentationOptions,
     RoleEnum,
@@ -1009,6 +1011,46 @@ class TestTasklist:
 
 
 class TestAskAQuestion:
+    def test_live_calculation_uses_saved_and_same_page_answers(
+        self, authenticated_grant_recipient_data_provider_client, factories
+    ):
+        client = authenticated_grant_recipient_data_provider_client
+        recipient = client.grant_recipient
+        previous = factories.question.create(form__collection__grant=recipient.grant, data_type=QuestionDataType.NUMBER)
+        group = factories.group.create(
+            form=previous.form,
+            presentation_options=QuestionPresentationOptions(show_questions_on_the_same_page=True),
+        )
+        source = factories.question.create(parent=group, form=group.form, data_type=QuestionDataType.NUMBER)
+        total = factories.question.create(
+            parent=group,
+            form=group.form,
+            data_type=QuestionDataType.NUMBER,
+            data_options=QuestionDataOptions(
+                number_type=NumberTypeEnum.INTEGER, calculation=f"{previous.safe_qid} + {source.safe_qid}"
+            ),
+        )
+        submission = factories.submission.create(
+            collection=group.form.collection,
+            grant_recipient=recipient,
+            mode=SubmissionModeEnum.LIVE,
+            answers=[FactoryAnswer(previous, IntegerAnswer(value=5))],
+        )
+        url = url_for(
+            "access_grant_funding.ask_a_question",
+            organisation_id=recipient.organisation_id,
+            grant_id=recipient.grant_id,
+            collection_type=submission.collection.type,
+            submission_id=submission.id,
+            question_id=source.id,
+        )
+
+        soup = BeautifulSoup(client.get(url).data, "html.parser")
+        assert soup.select_one(f"input[name='{total.safe_qid}']").has_attr("readonly")
+        assert client.post(url, data={"_calculate": "1", source.safe_qid: "2"}).json == {total.safe_qid: "7"}
+        assert client.post(url, data={source.safe_qid: "2"}).status_code == 302
+        assert submission.data_manager.get(total) == IntegerAnswer(value=7)
+
     @pytest.mark.parametrize(
         "client_fixture, can_access",
         (

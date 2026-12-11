@@ -59,6 +59,10 @@ class AddContextToComponentSessionModel(_ReferenceDataSessionModel):
     collection_id: UUID | None = None
     form_id: UUID | None = None
 
+    @property
+    def for_calculation(self) -> bool:
+        return self.component_form_data.get("add_context") == "calculation"
+
 
 class AddContextToComponentGuidanceSessionModel(_ReferenceDataSessionModel):
     model_config = ConfigDict(validate_assignment=True)

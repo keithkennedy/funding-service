@@ -81,7 +81,8 @@ from app.common.expressions import (
     evaluate,
     interpolate,
 )
-from app.common.expressions.references import InterpolationStatement
+from app.common.expressions.calculations import calculate_answer
+from app.common.expressions.references import EvaluationStatement, InterpolationStatement
 from app.common.helpers.submission_events import SubmissionEventHelper
 from app.common.helpers.timeline import TimelineEvent, build_timeline_events
 from app.extensions import db, notification_service, s3_service
@@ -934,6 +935,15 @@ class SubmissionHelper:
             if ref_visibility == ComponentVisibilityState.HIDDEN:
                 return ComponentVisibilityState.HIDDEN
 
+            if (
+                ref_visibility == ComponentVisibilityState.VISIBLE
+                and component.parent
+                and component.parent.same_page
+                and component.parent_id == depends_on.parent_id
+                and ref.is_calculation_only
+            ):
+                continue
+
             answer = self.cached_get_answer_for_question(depends_on.id, add_another_index)
             if answer is not None:
                 continue
@@ -1185,7 +1195,14 @@ class SubmissionHelper:
             assert isinstance(data, FileUploadAnswer)
             data.key = key
 
-        self.submission.data_manager.set(question, data, add_another_index=add_another_index)
+        data_manager = self.submission.data_manager
+        changed_number = (
+            question.data_type == QuestionDataType.NUMBER
+            and data_manager.get(question, add_another_index=add_another_index) != data
+        )
+        data_manager.set(question, data, add_another_index=add_another_index)
+        if changed_number:
+            self._refresh_calculated_answers(question, add_another_index)
         if self.submission.mode == SubmissionModeEnum.LIVE:
             emit_metric_count(
                 event=MetricEventName.SUBMISSION_QUESTION_ANSWERED,
@@ -1196,6 +1213,42 @@ class SubmissionHelper:
         self._sync_submission_data_and_status()
 
         self._emit_submission_events_for_forms_reset_to_in_progress(current_form, current_form_statuses, user)
+
+    def _refresh_calculated_answers(self, source: Question, add_another_index: int | None) -> None:
+        data_manager = self.submission.data_manager
+        changed: dict[str, set[int | None]] = {source.safe_qid: {add_another_index}}
+        overrides: dict[str, Any] = {}
+        self.__dict__.pop("cached_evaluation_context", None)
+        for form in self.collection.forms:
+            for question in form.cached_questions:
+                if not question.calculation:
+                    continue
+                indices: set[int | None] = set().union(
+                    *(changed.get(ref, set()) for ref in EvaluationStatement(question.calculation).references)
+                )
+                if not indices:
+                    continue
+                if question.add_another_container and None in indices:
+                    indices = set(range(data_manager.get_count_for_add_another(question.add_another_container)))
+                for index in indices:
+                    if data_manager.get(question, add_another_index=index) is None:
+                        continue
+                    context = self.cached_evaluation_context.with_question_form_context(overrides)
+                    if index is not None:
+                        context = context.with_add_another_context(question, data_manager, add_another_index=index)
+                    value = calculate_answer(question.calculation, context, question.max_decimal_places)
+                    if value is None:
+                        data_manager.remove(question, add_another_index=index)
+                    else:
+                        answer_type = DecimalAnswer if question.number_type == NumberTypeEnum.DECIMAL else IntegerAnswer
+                        data_manager.set(
+                            question,
+                            answer_type(value=value, prefix=question.prefix, suffix=question.suffix),
+                            add_another_index=index,
+                        )
+                    changed.setdefault(question.safe_qid, set()).add(index)
+                    if index is None:
+                        overrides[question.safe_qid] = value
 
     def remove_entry_for_add_another(self, add_another_container: Group, add_another_index: int) -> None:
         if self.in_answers_locked_state:

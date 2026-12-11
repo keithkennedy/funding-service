@@ -404,6 +404,12 @@ class QuestionForm(FlaskForm):
         widget=GovTextInput(),
     )
     add_context = StringField(widget=GovSubmitInput())
+    calculation = StringField(
+        "Formula (optional)",
+        description="Use +, -, * and / to calculate the answer. Use brackets to group parts of the formula.",
+        filters=[lambda value: (value or "").strip()],
+        widget=GovTextArea(),
+    )
 
     # Note: the next fields all read from properties on the `Question` model because the names match. This
     # implicit connection needs to be maintained.
@@ -620,6 +626,7 @@ class AddContextSelectSourceForm(FlaskForm):
         current_component: TOptional[Component],
         parent_component: TOptional[Group] = None,
         include_this_component: bool = False,
+        for_calculation: bool = False,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -627,6 +634,7 @@ class AddContextSelectSourceForm(FlaskForm):
         self.current_component = current_component
         self.parent_component = parent_component
         self.include_this_component = include_this_component
+        self.for_calculation = for_calculation
 
         data_source_choices = [SelectChoice(choice.name, choice.value) for choice in ExpressionContext.ContextSources]
 
@@ -666,6 +674,8 @@ class AddContextSelectSourceForm(FlaskForm):
                 current_component=self.current_component,
                 parent_component=self.parent_component,
                 include_this_component=self.include_this_component,
+                limit_to_data_type={QuestionDataType.NUMBER} if self.for_calculation else None,
+                include_same_page_questions=self.for_calculation,
             ):
                 raise ValidationError("There are no available questions before this one in the section")
 
@@ -714,6 +724,7 @@ class SelectDataSourceQuestionForm(FlaskForm):
         managed_expression_name: TOptional[ManagedExpressionsEnum],
         parent_component: TOptional[Group] = None,
         include_this_component: bool = False,
+        for_calculation: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -722,7 +733,9 @@ class SelectDataSourceQuestionForm(FlaskForm):
         # NOTE: I think this logic might sit better inside `get_referenceable_questions` or a separate helper for a
         # future refactor, but not no time to pull that thread currently - sorry future us.
         limit_to_data_types: set[QuestionDataType] = get_registered_data_types()
-        if expression_type is not None:
+        if for_calculation:
+            limit_to_data_types = {QuestionDataType.NUMBER}
+        elif expression_type is not None:
             if managed_expression_name is None:
                 limit_to_data_types = {QuestionDataType.NUMBER}
             else:
@@ -745,6 +758,7 @@ class SelectDataSourceQuestionForm(FlaskForm):
             parent_component if parent_component and parent_component.form == form else None,
             limit_to_data_type=limit_to_data_types,
             include_this_component=self.include_this_component,
+            include_same_page_questions=for_calculation,
         )
 
         if referenceable_questions:

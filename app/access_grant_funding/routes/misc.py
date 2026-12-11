@@ -589,6 +589,9 @@ def public_sign_up_eligibility_question(
             )
         )
 
+    if (calculation := runner.calculation_preview()) is not None:
+        return calculation
+
     if (
         runner.question_with_add_another_summary_form
         and runner.question_with_add_another_summary_form.validate_on_submit()

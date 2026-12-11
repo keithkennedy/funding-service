@@ -11,6 +11,8 @@ from app.common.data.types import (
     DataSourceType,
     ExpressionType,
     ManagedExpressionsEnum,
+    NumberTypeEnum,
+    QuestionDataOptions,
     QuestionDataType,
     QuestionPresentationOptions,
     SubmissionModeEnum,
@@ -185,6 +187,83 @@ class TestSubmissionTasklist:
 
 
 class TestAskAQuestion:
+    def test_calculated_answer_previews_and_saves_from_same_page_input(
+        self, authenticated_grant_admin_client, factories
+    ):
+        client = authenticated_grant_admin_client
+        group = factories.group.create(
+            form__collection__grant=client.grant,
+            presentation_options=QuestionPresentationOptions(show_questions_on_the_same_page=True),
+        )
+        source = factories.question.create(parent=group, form=group.form, data_type=QuestionDataType.NUMBER)
+        total = factories.question.create(
+            parent=group,
+            form=group.form,
+            data_type=QuestionDataType.NUMBER,
+            data_options=QuestionDataOptions(
+                number_type=NumberTypeEnum.DECIMAL, max_decimal_places=2, calculation=f"{source.safe_qid} / 8"
+            ),
+        )
+        submission = factories.submission.create(collection=group.form.collection, created_by=client.user)
+        url = url_for(
+            "deliver_grant_funding.ask_a_question",
+            grant_id=client.grant.id,
+            submission_id=submission.id,
+            question_id=source.id,
+        )
+
+        response = client.get(url)
+        assert response.status_code == 200
+        soup = BeautifulSoup(response.data, "html.parser")
+        field = soup.select_one(f"input[name='{total.safe_qid}']")
+        assert field is not None, soup.select("form input")
+        assert field.has_attr("readonly")
+        data = {source.safe_qid: "1,001", total.safe_qid: "999"}
+        response = client.post(url, data=data | {"_calculate": "1"})
+        assert response.json == {total.safe_qid: "125.13"}
+        assert submission.data_manager.get(source) is None
+        assert submission.data_manager.get(total) is None
+
+        response = client.post(url, data=data)
+        assert response.status_code == 302
+        assert str(submission.data_manager.get(total).get_value_for_form()) == "125.13"
+        soup = BeautifulSoup(client.get(response.location).data, "html.parser")
+        total_row = next(row for row in soup.select(".govuk-summary-list__row") if total.text in row.get_text())
+        assert "125.13" in total_row.get_text()
+        assert not total_row.select(".govuk-summary-list__actions a")
+
+    def test_calculated_answer_updates_after_editing_a_previous_page(self, authenticated_grant_admin_client, factories):
+        client = authenticated_grant_admin_client
+        source = factories.question.create(form__collection__grant=client.grant, data_type=QuestionDataType.NUMBER)
+        total = factories.question.create(
+            form=source.form,
+            data_type=QuestionDataType.NUMBER,
+            data_options=QuestionDataOptions(number_type=NumberTypeEnum.INTEGER, calculation=f"10 / {source.safe_qid}"),
+        )
+        submission = factories.submission.create(collection=source.form.collection, created_by=client.user)
+        source_url = url_for(
+            "deliver_grant_funding.ask_a_question",
+            grant_id=client.grant.id,
+            submission_id=submission.id,
+            question_id=source.id,
+        )
+
+        response = client.post(source_url, data={source.safe_qid: "2"})
+        total_url = response.location
+        soup = BeautifulSoup(client.get(total_url).data, "html.parser")
+        assert soup.select_one(f"input[name='{total.safe_qid}']")["value"] == "5"
+        assert client.post(total_url).status_code == 302
+        assert submission.data_manager.get(total) == IntegerAnswer(value=5)
+
+        assert client.post(source_url, data={source.safe_qid: "5"}).status_code == 302
+        assert submission.data_manager.get(total) == IntegerAnswer(value=2)
+
+        assert client.post(source_url, data={source.safe_qid: "0"}).status_code == 302
+        assert submission.data_manager.get(total) is None
+        response = client.post(total_url, data={total.safe_qid: "5"})
+        assert response.status_code == 200
+        assert "This answer could not be calculated" in response.text
+
     @pytest.mark.parametrize(
         "client_fixture, can_preview",
         (

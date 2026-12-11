@@ -102,6 +102,7 @@ from app.common.exceptions import WTFormRenderableException
 from app.common.expressions import (
     ExpressionContext,
 )
+from app.common.expressions.calculations import InvalidCalculation
 from app.common.expressions.custom import CustomExpression
 from app.common.expressions.forms import (
     CalculatedConditionForm,
@@ -1914,6 +1915,8 @@ def select_context_source(grant_id: UUID, form_id: UUID) -> ResponseReturnValue:
         current_component=this_component,
         parent_component=get_group_by_id(add_context_data.parent_id) if add_context_data.parent_id else None,
         include_this_component=add_context_data.include_current_component_when_referencing_data(this_component),
+        for_calculation=isinstance(add_context_data, AddContextToComponentSessionModel)
+        and add_context_data.for_calculation,
     )
     question = cast("Question", this_component)
     if wtform.validate_on_submit():
@@ -2023,7 +2026,7 @@ def select_context_source_data_set(grant_id: UUID, form_id: UUID) -> ResponseRet
 
     number_columns_only = isinstance(
         add_context_data, (AddConditionDependsOnSessionModel, AddContextToExpressionsModel)
-    )
+    ) or (isinstance(add_context_data, AddContextToComponentSessionModel) and add_context_data.for_calculation)
     wtform = SelectDataSourceDataSetForm(
         collection=db_form.collection, data=request.args, number_columns_only=number_columns_only
     )
@@ -2070,7 +2073,7 @@ def select_context_source_data_set_column(grant_id: UUID, form_id: UUID, data_se
 
     number_columns_only = isinstance(
         add_context_data, (AddConditionDependsOnSessionModel, AddContextToExpressionsModel)
-    )
+    ) or (isinstance(add_context_data, AddContextToComponentSessionModel) and add_context_data.for_calculation)
     wtform = SelectDataSourceDataSetColumnForm(data_set=data_set, number_columns_only=number_columns_only)
 
     if wtform.validate_on_submit():
@@ -2259,6 +2262,8 @@ def select_context_source_question(grant_id: UUID, form_id: UUID) -> ResponseRet
         if isinstance(add_context_data, AddContextToExpressionsModel)
         else None,
         include_this_component=add_context_data.include_current_component_when_referencing_data(current_component),
+        for_calculation=isinstance(add_context_data, AddContextToComponentSessionModel)
+        and add_context_data.for_calculation,
     )
 
     if wtform.validate_on_submit():
@@ -2414,7 +2419,7 @@ def edit_question(grant_id: UUID, question_id: UUID) -> ResponseReturnValue:  # 
                 name=wt_form.name.data,
                 items=wt_form.normalised_data_source_items,
                 presentation_options=QuestionPresentationOptions.from_question_form(wt_form),
-                data_options=QuestionDataOptions.from_question_form(wt_form),
+                data_options=QuestionDataOptions.from_question_form(wt_form, include_calculation=True),
             )
 
             if "question" in session:
@@ -2443,6 +2448,9 @@ def edit_question(grant_id: UUID, question_id: UUID) -> ResponseReturnValue:  # 
             field_with_error.errors.append(e.form_error_message)
         except DependencyOrderException as e:
             field_with_error = getattr(wt_form, e.field_name)  # ty:ignore[invalid-argument-type]
+            field_with_error.errors.append(e.form_error_message)
+        except (InvalidCalculation, IncompatibleDataTypeException, AddAnotherDependencyException) as e:
+            field_with_error = getattr(wt_form, e.field_name or "calculation")
             field_with_error.errors.append(e.form_error_message)
         except DataSourceItemReferenceDependencyException as e:
             for flash_context in e.as_flash_contexts():

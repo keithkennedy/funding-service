@@ -9,10 +9,15 @@ import textareaNoNewlines from "./components/textarea-no-newlines/index.js";
 import contextAwareEditor from "./components/context-aware-editor/index.js";
 import { initSectionNavScroll } from "./components/submission-section-nav/index.js";
 import selectWithSearch from "./components/select-with-search/index.js";
+import calculatedAnswers from "./components/calculated-answers/index.js";
 
 initAll();
 createAll(SortableTable);
 initSectionNavScroll();
+
+document
+    .querySelectorAll('[data-module="calculated-answers"]')
+    .forEach(calculatedAnswers);
 
 for (let el of document.querySelectorAll("[data-accessible-autocomplete]")) {
     const fallbackOption = el.dataset.accessibleAutocompleteFallbackOption;

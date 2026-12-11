@@ -53,7 +53,9 @@
           "spellcheck": false,
           "classes": question.presentation_options.width or '',
           "prefix": {"text": question.presentation_options.prefix or ''},
-          "suffix": {"text": question.presentation_options.suffix or ''}
+          "suffix": {"text": question.presentation_options.suffix or ''},
+          "attributes": {"readonly": "readonly", "data-calculation-result": ""} if question.calculation else {"data-calculation-source": ""},
+          "hint": {"text": ((interpolator(question.hint) ~ " ") if question.hint else "") ~ "This answer is calculated automatically."} if question.calculation else {}
         }
       )
     }}
@@ -178,7 +180,7 @@
   {% set questionAsPageHeading = not runner.component.guidance_heading and not is_group %}
 
   {% set contains_file_upload = questions | selectattr("data_type", "equalto", enum.question_type.FILE_UPLOAD) | list | length > 0 %}
-  <form method="post" {% if contains_file_upload %}enctype="multipart/form-data"{% endif %} novalidate>
+  <form method="post" {% if contains_file_upload %}enctype="multipart/form-data"{% endif %} {% if form.calculated_answers %}data-module="calculated-answers"{% endif %} novalidate>
     {{ form.csrf_token }}
 
     <span class="govuk-caption-l">{{ runner.question_page_caption }}</span>
@@ -194,6 +196,7 @@
     {% for question in questions %}
       {{ collection_render_single_question(form, question, runner.interpolate, questionAsPageHeading) }}
     {% endfor %}
+    {% if form.calculated_answers %}<div class="govuk-visually-hidden" role="status" data-calculation-status></div>{% endif %}
     {{ form.submit }}
   </form>
 {% endmacro %}
@@ -307,6 +310,10 @@
         {% set value_html %}
           {% if runner.can_edit_question(question) %}
             <a href="{{ runner.to_url(enum.form_runner_state.QUESTION, question=question, source=enum.form_runner_state.CHECK_YOUR_ANSWERS) }}" class="govuk-link govuk-link--no-visited-state">Enter {{ question.name }}</a>
+          {% elif question.calculation and runner.can_edit_question(question, include_calculated=True) %}
+            <a href="{{ runner.to_url(enum.form_runner_state.QUESTION, question=question, source=enum.form_runner_state.CHECK_YOUR_ANSWERS, add_another_index=add_another_index) }}" class="govuk-link govuk-link--no-visited-state"
+              >View {{ question.name }} calculation</a
+            >
           {% else %}
             <span>(Not answered)</span>
           {% endif %}

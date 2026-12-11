@@ -6566,6 +6566,40 @@ class TestSelectContextSourceDataSetColumn:
 
 
 class TestEditQuestion:
+    def test_saves_and_removes_calculation_with_same_page_reference(self, authenticated_grant_admin_client, factories):
+        client = authenticated_grant_admin_client
+        group = factories.group.create(
+            form__collection__grant=client.grant,
+            presentation_options=QuestionPresentationOptions(show_questions_on_the_same_page=True),
+        )
+        source, total = factories.question.create_batch(
+            2, parent=group, form=group.form, data_type=QuestionDataType.NUMBER
+        )
+        url = url_for("deliver_grant_funding.edit_question", grant_id=client.grant.id, question_id=total.id)
+        data = {
+            "text": total.text,
+            "name": total.name,
+            "hint": "",
+            "number_type": NumberTypeEnum.INTEGER,
+            "submit": "Save",
+        }
+
+        assert client.post(url, data=data | {"calculation": f"(({source.safe_qid})) * 2"}).status_code == 302
+        assert total.calculation == f"(({source.safe_qid})) * 2"
+        assert [ref.depends_on_component for ref in total.owned_component_references] == [source]
+        soup = BeautifulSoup(client.get(url).data, "html.parser")
+        assert soup.select_one("#calculation").get_text(strip=True) == total.calculation
+
+        for invalid_formula in (f"{total.safe_qid} + 1", "2 ** 3"):
+            invalid = client.post(url, data=data | {"calculation": invalid_formula})
+            assert invalid.status_code == 200
+            assert BeautifulSoup(invalid.data, "html.parser").select_one("#calculation-error")
+            assert total.calculation == f"(({source.safe_qid})) * 2"
+
+        assert client.post(url, data=data | {"calculation": ""}).status_code == 302
+        assert total.calculation is None
+        assert not total.owned_component_references
+
     def test_404(self, authenticated_grant_admin_client):
         response = authenticated_grant_admin_client.get(
             url_for("deliver_grant_funding.edit_question", grant_id=uuid.uuid4(), question_id=uuid.uuid4())

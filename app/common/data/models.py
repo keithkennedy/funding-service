@@ -1302,6 +1302,12 @@ class Question(Component, SafeQidMixin):
         )
 
     @property
+    def calculation(self) -> str | None:
+        return (
+            self.data_options.calculation if self.data_type == QuestionDataType.NUMBER and self.data_options else None
+        )
+
+    @property
     def approximate_date(self) -> bool | None:
         return self.presentation_options.approximate_date if self.data_type == QuestionDataType.DATE else None
 
@@ -1926,6 +1932,23 @@ class ComponentReference(BaseModel):
     """
 
     __tablename__ = "component_reference"
+
+    @property
+    def is_calculation_only(self) -> bool:
+        question = self.component
+        dependency = self.depends_on_component
+        return bool(
+            self.expression_id is None
+            and isinstance(question, Question)
+            and isinstance(dependency, Question)
+            and question.calculation
+            and dependency.safe_qid in EvaluationStatement(question.calculation).references
+            and not any(
+                dependency.safe_qid in value.references
+                for value in (question.text, question.hint, question.guidance_body)
+                if value
+            )
+        )
 
     component_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("component.id"))
     component: Mapped[Component] = relationship(

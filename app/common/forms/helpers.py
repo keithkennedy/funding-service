@@ -51,11 +51,12 @@ def get_referenceable_questions(
     parent_component: Group | None = None,
     limit_to_data_type: set[QuestionDataType] | None = None,
     include_this_component: bool | None = None,
+    include_same_page_questions: bool = False,
 ) -> list[Question]:
     """
     Return a list of questions from the current form that could be referenced from the current component, determined by:
     - Question comes before the current component in the form
-    - Question is not in the same 'same page' page group as the current component
+    - Question is not in the same 'same page' group unless include_same_page_questions is set
     - Question is not in an add another group, or if it is it's in the same add another group as the current component
 
     If current component is None then return all cached questions in the form. Current component will be none when the
@@ -110,7 +111,7 @@ def get_referenceable_questions(
             or (
                 (not current_component or q != limit_to_components_before)
                 and form.global_component_index(q) <= form.global_component_index(limit_to_components_before)
-                and not questions_in_same_page_group(q, limit_to_components_before)
+                and (include_same_page_questions or not questions_in_same_page_group(q, limit_to_components_before))
                 and (
                     questions_in_same_add_another_container(q, limit_to_components_before)
                     or not q.add_another_container

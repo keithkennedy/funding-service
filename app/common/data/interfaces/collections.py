@@ -73,9 +73,11 @@ from app.common.expressions import (
     EvaluatableExpression,
     ExpressionContext,
 )
+from app.common.expressions.calculations import InvalidCalculation, calculate_answer, validate_calculation
 from app.common.expressions.managed import BaseDataSourceManagedExpression
 from app.common.expressions.references import (
     DataSourceReference,
+    EvaluationStatement,
     ExpressionReference,
     InterpolationStatement,
     PExpressionReferences,
@@ -1851,7 +1853,7 @@ def raise_if_component_or_section_has_any_dependencies(component_or_form: Questi
 
 def raise_if_group_questions_depend_on_each_other(group: Group) -> Never | None:
     child_components_ids = [c.id for c in group.cached_questions]
-    component_reference = (
+    component_references = (
         db.session.query(ComponentReference)
         .where(
             and_(
@@ -1861,13 +1863,16 @@ def raise_if_group_questions_depend_on_each_other(group: Group) -> Never | None:
         )
         .all()
     )
-    if component_reference:
-        assert component_reference[0].depends_on_component
+    for reference in component_references:
+        if reference.is_calculation_only:
+            continue
+        question = reference.component
+        dependency = reference.depends_on_component
+        assert dependency is not None
         raise DependencyOrderException(
-            f"Group {group.id} cannot be set to same page because {component_reference[0].component.id} "
-            f"depends on {component_reference[0].depends_on_component.id}",
-            component_reference[0].component,
-            component_reference[0].depends_on_component,
+            f"Group {group.id} cannot be set to same page because {question.id} depends on {dependency.id}",
+            question,
+            dependency,
             form_error_message="You cannot set a group to be same page if it contains questions that depend on each "
             "other",
         )
@@ -2330,7 +2335,8 @@ def _validate_reference(  # noqa:C901
 ) -> ExpressionReference:
     wrapped_reference = reference.wrapped
     unwrapped_reference = reference.unwrapped
-    is_calculation: bool = field_name_for_error_message == "custom_expression"
+    is_answer_calculation = field_name_for_error_message == "calculation"
+    is_calculation = is_answer_calculation or field_name_for_error_message == "custom_expression"
 
     if not unwrapped_reference:
         raise InvalidReferenceInExpression(
@@ -2443,8 +2449,10 @@ def _validate_reference(  # noqa:C901
                 form_error_message=f"You cannot use {question_to_test.name} because it comes after this question",
             )
 
-        if attached_to_component.id != referenced_question.id and components_in_same_group_and_on_same_page(
-            attached_to_component, referenced_question
+        if (
+            not is_answer_calculation
+            and attached_to_component.id != referenced_question.id
+            and components_in_same_group_and_on_same_page(attached_to_component, referenced_question)
         ):
             raise InvalidReferenceInExpression(
                 f"Reference is not valid: {referenced_question.name}",
@@ -2478,6 +2486,8 @@ def _validate_reference(  # noqa:C901
                 bad_reference=wrapped_reference,
                 form_error_message=f"You cannot use {wrapped_reference} because it does not exist",
             )
+        if is_answer_calculation and reference.data_type != QuestionDataType.NUMBER:
+            raise InvalidCalculation()
 
     else:
         # TODO implement this once we can reference other things, eg. data uploads
@@ -2612,9 +2622,17 @@ def _validate_and_sync_component_references(component: Component, expression_con
 
     component_refs_to_set_up: set[tuple[UUID, UUID]] = set()
     data_source_refs_to_set_up: set[DataSourceReference] = set()
-    field_names = ["text", "hint", "guidance_body", "add_another_guidance_body"]
-    for field_name in field_names:
-        value = cast(InterpolationStatement | None, getattr(component, field_name))
+    statements = {
+        field: getattr(component, field) for field in ("text", "hint", "guidance_body", "add_another_guidance_body")
+    }
+    if isinstance(component, Question) and (calculation := component.calculation):
+        validate_calculation(calculation)
+        statement = EvaluationStatement(calculation)
+        if not statement.references and calculate_answer(calculation, {}, component.max_decimal_places) is None:
+            raise InvalidCalculation()
+        statements["calculation"] = statement
+
+    for field_name, value in statements.items():
         if value is None:
             continue
 

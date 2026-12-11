@@ -2,7 +2,7 @@
 from typing import TYPE_CHECKING, ClassVar, cast
 from uuid import UUID
 
-from flask import abort, current_app, url_for
+from flask import abort, current_app, request, url_for
 
 from app.common.auth.authorisation_helper import AuthorisationHelper
 from app.common.collections.forms import (
@@ -277,7 +277,7 @@ class FormRunner:
 
         return True
 
-    def can_edit_question(self, question: Question) -> bool:
+    def can_edit_question(self, question: Question, *, include_calculated: bool = False) -> bool:
         if question.form.collection_id != self.submission.collection_id:
             raise ValueError("Question does not belong to this submission")
 
@@ -287,7 +287,18 @@ class FormRunner:
         if self.submission.answer_to_question_is_managed_by_service(question):
             return False
 
-        return True
+        return include_calculated or not question.calculation
+
+    def calculation_preview(self) -> dict[str, str | None] | None:
+        if request.form.get("_calculate") != "1":
+            return None
+
+        if self._question_form is None or self.is_clearing or not self._question_form.calculated_answers:
+            abort(400)
+        csrf = getattr(self._question_form, "csrf_token", None)
+        if csrf is not None and not csrf.validate(self._question_form):
+            abort(400)
+        return self._question_form.calculated_answers
 
     @property
     def question_with_add_another_summary_form(
@@ -528,7 +539,9 @@ class FormRunner:
                 self._valid = False
 
         if self._valid:
-            if self.component.is_question and not self.can_edit_question(cast("Question", self.component)):
+            if self.component.is_question and not self.can_edit_question(
+                cast("Question", self.component), include_calculated=True
+            ):
                 self._valid = False
 
         if self._valid:
